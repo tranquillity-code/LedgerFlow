@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ledgerflow-backend"
+version = "0.1.0"
+description = "LedgerFlow backend for importing and reading transaction CSV data"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.16,<2",
+    "fastapi>=0.115,<1",
+    "pydantic-settings>=2.0,<3",
+    "python-multipart>=0.0.9,<1",
+    "sqlalchemy>=2.0,<3",
+    "tzdata>=2024.1",
+    "uvicorn>=0.30,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx2>=0.1",
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["ledgerflow*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
