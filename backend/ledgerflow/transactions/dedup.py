@@ -113,7 +113,7 @@ def deduplicate(db: Session, batch_ids: set[int]) -> tuple[int, int]:
             db.add(target)
         target.original_id = source_id
         for column in Transaction.__table__.columns:
-            if column.name != "id":
+            if column.name != "id" and column.name not in (target.edited_fields or []):
                 setattr(target, column.name, getattr(row, column.name))
 
     updated = len(batch_ids.intersection(replacements))

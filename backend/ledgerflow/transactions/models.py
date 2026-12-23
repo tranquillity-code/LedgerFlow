@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, Text
+from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Integer, Text, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ledgerflow.database import Base
@@ -47,3 +47,6 @@ class DeduplicatedTransaction(TransactionFields, Base):
     )
 
     original_id: Mapped[int] = mapped_column(ForeignKey("transactions.id"), unique=True, index=True, sort_order=-1)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    edited_fields: Mapped[list[str]] = mapped_column(JSON, server_default="[]")
+    updated_at: Mapped[str | None] = mapped_column(Text)
