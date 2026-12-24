@@ -83,12 +83,16 @@ def select_originals(rows: list[Transaction]) -> tuple[dict[int, Transaction], d
     return result, merged_into
 
 
-def deduplicate(db: Session, batch_ids: set[int]) -> tuple[int, int]:
+def deduplicate(db: Session, user_id: int, batch_ids: set[int]) -> tuple[int, int]:
     """返回本批次的新增、更新笔数。由导入服务统一提交或回滚。"""
-    rows = list(db.scalars(select(Transaction).order_by(Transaction.id)))
+    rows = list(db.scalars(
+        select(Transaction).where(Transaction.user_id == user_id).order_by(Transaction.id)
+    ))
     selected, merged_into = select_originals(rows)
     existing_by_source = {
-        item.original_id: item for item in db.scalars(select(DeduplicatedTransaction))
+        item.original_id: item for item in db.scalars(
+            select(DeduplicatedTransaction).where(DeduplicatedTransaction.user_id == user_id)
+        )
     }
     # 先保留仍然有效的记录。历史记录因候选冲突重新出现时，不计入本批新增。
     unchanged = selected.keys() & existing_by_source.keys()

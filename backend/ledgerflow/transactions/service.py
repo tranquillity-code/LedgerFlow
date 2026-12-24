@@ -9,30 +9,28 @@ from sqlalchemy.orm import Session
 from ledgerflow.transactions.models import DeduplicatedTransaction, Transaction
 
 
-def _visible_bills():
-    return select(DeduplicatedTransaction).where(DeduplicatedTransaction.is_deleted.is_(False))
+def _owned_bills(user_id: int):
+    return select(DeduplicatedTransaction).where(DeduplicatedTransaction.user_id == user_id)
 
 
-def _ordered_bills():
-    return _visible_bills().order_by(
+def _visible_bills(user_id: int):
+    return _owned_bills(user_id).where(DeduplicatedTransaction.is_deleted.is_(False))
+
+
+def list_transactions(session: Session, user_id: int) -> list[DeduplicatedTransaction]:
+    query = _visible_bills(user_id).order_by(
         DeduplicatedTransaction.transaction_time.desc(),
         DeduplicatedTransaction.id.desc(),
     )
+    return list(session.scalars(query))
 
 
-def list_transactions(session: Session) -> list[DeduplicatedTransaction]:
-    return list(session.scalars(_ordered_bills()))
-
-
-def list_bills(
-    session: Session,
-    *,
-    page: int,
-    page_size: int,
+def visible_bills_in_period(
+    user_id: int,
     start_date: date | None,
     end_date: date | None,
     payment_platform: str | None,
-) -> tuple[list[DeduplicatedTransaction], int]:
+):
     bill = DeduplicatedTransaction
     filters = []
     # 导入时已校验固定格式 YYYY-MM-DD HH:mm:ss，可按字符串比较时间。
@@ -43,22 +41,44 @@ def list_bills(
     if payment_platform:
         filters.append(bill.payment_platform == payment_platform)
 
-    total = session.scalar(_visible_bills().with_only_columns(func.count()).where(*filters))
+    return _visible_bills(user_id).where(*filters)
+
+
+def list_bills(
+    session: Session,
+    user_id: int,
+    *,
+    page: int,
+    page_size: int,
+    start_date: date | None,
+    end_date: date | None,
+    payment_platform: str | None,
+    category: str | None = None,
+    direction: str | None = None,
+) -> tuple[list[DeduplicatedTransaction], int]:
+    bill = DeduplicatedTransaction
+    query = visible_bills_in_period(user_id, start_date, end_date, payment_platform)
+    if category:
+        query = query.where(bill.category == category)
+    if direction:
+        query = query.where(bill.direction == direction)
+    total = session.scalar(query.with_only_columns(func.count()))
     statement = (
-        _ordered_bills()
-        .where(*filters)
+        query.order_by(bill.transaction_time.desc(), bill.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
     return list(session.scalars(statement)), total or 0
 
 
-def find_bill(session: Session, bill_id: int) -> DeduplicatedTransaction | None:
-    return session.scalar(_visible_bills().where(DeduplicatedTransaction.id == bill_id))
+def find_bill(session: Session, user_id: int, bill_id: int) -> DeduplicatedTransaction | None:
+    return session.scalar(_visible_bills(user_id).where(DeduplicatedTransaction.id == bill_id))
 
 
 def save_edit(session: Session, bill: DeduplicatedTransaction, changes: dict[str, str | None] | None) -> None:
-    original = session.get(Transaction, bill.original_id)
+    original = session.scalars(select(Transaction).where(
+        Transaction.id == bill.original_id, Transaction.user_id == bill.user_id
+    )).one()
     edited = set(bill.edited_fields)
     if changes is None:
         changes = {field: getattr(original, field) for field in edited}
@@ -79,16 +99,16 @@ def delete_bill(session: Session, bill: DeduplicatedTransaction) -> None:
     session.commit()
 
 
-def list_trash(session: Session) -> list[DeduplicatedTransaction]:
+def list_trash(session: Session, user_id: int) -> list[DeduplicatedTransaction]:
     bill = DeduplicatedTransaction
-    query = select(bill).where(bill.is_deleted.is_(True)).order_by(
+    query = _owned_bills(user_id).where(bill.is_deleted.is_(True)).order_by(
         bill.updated_at.desc(), bill.id.desc()
     )
     return list(session.scalars(query))
 
 
-def restore_bill(session: Session, bill_id: int) -> DeduplicatedTransaction | None:
-    bill = session.get(DeduplicatedTransaction, bill_id)
+def restore_bill(session: Session, user_id: int, bill_id: int) -> DeduplicatedTransaction | None:
+    bill = session.scalar(_owned_bills(user_id).where(DeduplicatedTransaction.id == bill_id))
     if bill is None or not bill.is_deleted:
         return None
     bill.is_deleted = False

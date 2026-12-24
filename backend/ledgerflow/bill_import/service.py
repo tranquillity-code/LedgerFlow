@@ -33,6 +33,7 @@ def _format_submitted_at(now: datetime | None) -> str:
 
 def import_bill(
     session: Session,
+    user_id: int,
     content: bytes,
     *,
     now: datetime | None = None,
@@ -46,14 +47,14 @@ def import_bill(
         except ValueError as exc:
             errors.append(str(exc))
             continue
-        transactions.append(Transaction(submitted_at=submitted_at, **values))
+        transactions.append(Transaction(user_id=user_id, submitted_at=submitted_at, **values))
 
     success = updated = 0
     if transactions:
         try:
             session.add_all(transactions)
             session.flush()
-            success, updated = deduplicate(session, {row.id for row in transactions})
+            success, updated = deduplicate(session, user_id, {row.id for row in transactions})
             session.commit()
         except Exception:
             session.rollback()

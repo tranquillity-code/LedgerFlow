@@ -2,14 +2,17 @@ from __future__ import annotations
 
 from datetime import date
 from enum import Enum
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy.orm import Session
 
+from ledgerflow.auth import CurrentUserId
 from ledgerflow.database import get_db
 from ledgerflow.transactions import service
+from ledgerflow.transactions.dashboard import dashboard, periods
 
 router = APIRouter(prefix="/api")
 
@@ -18,6 +21,41 @@ class PaymentPlatform(str, Enum):
     WECHAT = "微信支付"
     ALIPAY = "支付宝"
     BANK = "银行卡"
+
+
+def check_calendar_date(value: str) -> str:
+    # 避免 Pydantic 将数字输入当成 Unix 时间戳。
+    if len(value) != 10 or value[4] != "-" or value[7] != "-":
+        raise ValueError("日期格式应为 YYYY-MM-DD")
+    return value
+
+
+CalendarDate = Annotated[date, BeforeValidator(check_calendar_date)]
+
+
+@router.get("/dashboard", tags=["财务看板"], summary="收支概览、趋势、分类、对比与排行")
+def get_dashboard(
+    user_id: CurrentUserId,
+    month: str | None = Query(None, pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$", examples=["2026-01"]),
+    year: int | None = Query(None, ge=2, le=9999, examples=[2026]),
+    start_date: CalendarDate | None = Query(None, description="自定义区间起点 YYYY-MM-DD，含当天"),
+    end_date: CalendarDate | None = Query(None, description="自定义区间终点 YYYY-MM-DD，含当天"),
+    payment_platform: PaymentPlatform | SkipJsonSchema[None] = Query(None),
+    db: Session = Depends(get_db),
+) -> dict:
+    """默认本月至今。月份与上月对比，年份与上年对比，当前月和年截至今天并对比上期同期。
+    自定义日期与紧邻的前一等长区间比较，最长 3660 天。
+
+    按账单现有收支方向统计，未特殊处理转账或退款。日均按区间自然日计算。
+    daily 同时用于趋势与消费日历，monthly 用于月趋势。两项排行各取前十。
+    金额字符串至少保留两位小数，均值和百分比四舍五入到两位。上期为零时变化率为 null。
+    商户全称为空时使用交易对方。仅上期有支出的分类也返回，本期笔数为零、均值为 null。
+    """
+    try:
+        dates = periods(month, year, start_date, end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return dashboard(db, user_id, *dates, platform=payment_platform.value if payment_platform else None)
 
 
 class TransactionRead(BaseModel):
@@ -50,9 +88,9 @@ class TransactionList(BaseModel):
 
 
 @router.get("/transactions", tags=["账单查询"], summary="查询全部去重后的账单")
-def get_transactions(db: Session = Depends(get_db)) -> TransactionList:
+def get_transactions(user_id: CurrentUserId, db: Session = Depends(get_db)) -> TransactionList:
     """按交易时间从新到旧返回全部去重账单及完整详情，不分页。"""
-    items = service.list_transactions(db)
+    items = service.list_transactions(db, user_id)
     return TransactionList(items=items, total=len(items))
 
 
@@ -61,21 +99,24 @@ class BillPage(TransactionList):
     page_size: int
 
 
-@router.get("/bills", tags=["账单查询"], summary="按日期和支付平台筛选账单（分页）")
+@router.get("/bills", tags=["账单查询"], summary="按日期、平台、分类和收支方向筛选账单（分页）")
 def get_bills(
+    user_id: CurrentUserId,
     page: int = Query(1, ge=1, le=2_147_483_647, description="页码，从第 1 页开始。"),
     page_size: int = Query(20, ge=1, le=100, description="每页条数，默认 20 条，最多 100 条。"),
-    start_date: date | None = Query(
+    start_date: CalendarDate | None = Query(
         None, description="开始日期（含当天），格式 YYYY-MM-DD，例如 2026-01-01。留空不限起点。",
         examples=["2026-01-01"],
     ),
-    end_date: date | None = Query(
+    end_date: CalendarDate | None = Query(
         None, description="结束日期（含当天），格式 YYYY-MM-DD，例如 2026-01-31。留空不限终点。",
         examples=["2026-01-31"],
     ),
     payment_platform: PaymentPlatform | SkipJsonSchema[None] = Query(
         None, description="支付平台，留空查询全部平台。",
     ),
+    category: str | None = Query(None, min_length=1, description="精确匹配交易分类"),
+    direction: Literal["收入", "支出"] | None = Query(None),
     db: Session = Depends(get_db),
 ) -> BillPage:
     """按交易时间倒序返回去重账单。日期和平台可单独使用或组合筛选。
@@ -86,26 +127,28 @@ def get_bills(
     if start_date and end_date and start_date > end_date:
         raise HTTPException(status_code=422, detail="开始日期不能晚于结束日期")
     items, total = service.list_bills(
-        db, page=page, page_size=page_size, start_date=start_date,
+        db, user_id, page=page, page_size=page_size, start_date=start_date,
         end_date=end_date, payment_platform=payment_platform.value if payment_platform else None,
+        category=category, direction=direction,
     )
     return BillPage(items=items, total=total, page=page, page_size=page_size)
 
 
 @router.get("/bills/trash", tags=["账单管理"], summary="查看回收站")
-def get_trash(db: Session = Depends(get_db)) -> TransactionList:
+def get_trash(user_id: CurrentUserId, db: Session = Depends(get_db)) -> TransactionList:
     """仅返回已删除的账单，最近删除的排在前面。"""
-    items = service.list_trash(db)
+    items = service.list_trash(db, user_id)
     return TransactionList(items=items, total=len(items))
 
 
 @router.post("/bills/{bill_id}/restore", tags=["账单管理"], summary="从回收站恢复单笔账单")
 def restore_bill(
+    user_id: CurrentUserId,
     bill_id: int = Path(gt=0, le=2**63 - 1, description="回收站中的账单 id，非 original_id"),
     db: Session = Depends(get_db),
 ) -> TransactionRead:
     """让账单重新出现在正常查询中，保留删除前的手动修改。"""
-    bill = service.restore_bill(db, bill_id)
+    bill = service.restore_bill(db, user_id, bill_id)
     if bill is None:
         raise HTTPException(status_code=404, detail="回收站中没有该账单")
     return TransactionRead.model_validate(bill)
@@ -130,10 +173,11 @@ class BillEdit(BaseModel):
 
 
 def current_bill(
+    user_id: CurrentUserId,
     bill_id: int = Path(gt=0, le=2**63 - 1, description="查询结果中的 id，非 original_id"),
     db: Session = Depends(get_db),
 ):
-    bill = service.find_bill(db, bill_id)
+    bill = service.find_bill(db, user_id, bill_id)
     if bill is None:
         raise HTTPException(status_code=404, detail="账单不存在或已删除")
     return bill

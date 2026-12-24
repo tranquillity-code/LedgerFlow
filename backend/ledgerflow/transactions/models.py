@@ -8,6 +8,8 @@ from ledgerflow.database import Base
 
 class TransactionFields:
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 仅升级前已有、尚未绑定账号的账单允许为空。
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
     submitted_at: Mapped[str] = mapped_column(Text, nullable=False)
     transaction_time: Mapped[str] = mapped_column(Text, nullable=False)
     amount: Mapped[str] = mapped_column(Text, nullable=False)

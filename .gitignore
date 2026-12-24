@@ -8,6 +8,13 @@ test_*.py
 *.xlsx
 *.xls
 
+# 前端依赖、构建与浏览器测试产物
+node_modules/
+/frontend/dist/
+/frontend/test-results/
+/frontend/playwright-report/
+*.tsbuildinfo
+
 # Python 与本地开发环境
 __pycache__/
 *.py[cod]

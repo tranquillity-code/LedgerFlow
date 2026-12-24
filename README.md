@@ -2,7 +2,9 @@
 
 用微信或支付宝绑定银行卡付款时，同一笔消费可能同时出现在支付平台和银行的账单中。LedgerFlow 将这些流水导入本地 SQLite 数据库，保留原始记录，并为能够确认的同一笔交易生成一条去重记录。
 
-当前版本提供 **CSV 导入、自动去重、账单查询与单笔管理**。财务看板、消费对比和自然语言问答属于后续计划。
+当前版本提供 **注册登录、CSV 导入、自动去重、账单查询与单笔管理、财务看板**。每个账号独立去重和统计，即使上传同一份 CSV，也不会影响其他用户的账单。
+
+查看 [登录与财务看板](登录与财务看板.md)，了解如何登录、按月查账，以及退款和转账如何计入收支。
 
 ## 去重逻辑
 
@@ -24,12 +26,15 @@
 
 | 表 | 用途 | 重复导入时的行为 |
 |---|---|---|
+| [`users`](backend/alembic/versions/0004_users.py) | 保存唯一用户名和 Argon2id 密码哈希 | 不变 |
 | [`transactions`](backend/alembic/versions/0001_create_transactions.py) | 保存通过校验的原始流水 | 每次都追加，保留导入历史 |
 | [`deduplicated_transactions`](backend/alembic/versions/0002_deduplicated_transactions.py) | 保存去重后的交易 | 跳过重复项，必要时补全单号或替换来源 |
 
-两张表分别使用独立的 `id`。去重表通过 `original_id` 指向当前保留的原始流水。每次有合格记录导入时，后端都会重新匹配历史流水，并在同一事务中写入两张表。
+两张账单表通过 `user_id` 关联用户。去重表通过 `original_id` 指向当前保留的原始流水。每次有合格记录导入时，后端都会重新匹配当前用户的历史流水，并在同一事务中写入两张表。
 
 ## 本地运行
+
+### 1. 启动后端
 
 在已激活的 Python 3.12 或更高版本环境中，从仓库根目录执行以下命令。
 
@@ -40,13 +45,38 @@ python -m alembic upgrade head
 python -m uvicorn ledgerflow.main:app --reload
 ```
 
-打开 [Swagger UI](http://127.0.0.1:8000/docs) 即可使用接口。默认数据库路径为 `data/ledgerflow.db`。当前版本没有身份验证，请仅在本机运行。
+默认数据库路径为 `data/ledgerflow.db`，建议仅在本机运行。
+
+**已有旧版账单时**，升级数据库后，历史账单会暂时保留为未绑定状态，任何网页注册的账号都无法读取。要接管这些账单，请先在数据库所在机器的 `backend` 目录执行 `python -m ledgerflow.claim_legacy`，按提示输入一个**尚未注册**的用户名和密码。命令会创建账号并绑定全部未分配的原始流水和去重账单，之后直接用该账号登录。没有历史账单时跳过此步骤。
+
+### 2. 启动前端
+
+保持后端运行，另开终端，从仓库根目录执行以下命令。前端使用 Vue 3、TypeScript 和 Vite，建议使用 Node.js 22.13 或更高版本。
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+打开 [LedgerFlow](http://127.0.0.1:5173)，新用户点击「立即注册」。进入「账单导入」可下载 CSV 模板，导入成功后打开「财务看板」，点击分类或日期查看明细。账单详情支持编辑、恢复原值和移入回收站。
+
+开发服务器默认把 `/api` 请求转发到 `http://127.0.0.1:8000`。如需更换后端地址，启动前设置环境变量 `LEDGERFLOW_API`。执行 `npm run build` 可生成 `frontend/dist`，部署时需将同域的 `/api` 请求转发给后端。
+
+### 接口调试
+
+打开 [Swagger UI](http://127.0.0.1:8000/docs)，点击右上角 **Authorize**，填写用户名和密码即可登录。
+
+登录后，客户端用 `Authorization: Bearer <access_token>` 访问账单接口。令牌有效期为 8 小时。前端将令牌保存在当前标签页的 `sessionStorage` 中，退出登录会清除本地令牌，已签发的令牌仍可使用至过期。默认密钥在进程启动时随机生成，重启后需要重新登录。需要跨进程共用密钥时，在本机环境变量或 `backend/.env` 中设置 `LEDGERFLOW_JWT_SECRET`，使用至少 32 字节随机数据生成的密钥，不要提交到仓库。
 
 | 接口 | 功能 |
 |---|---|
+| `POST /api/auth/register` | JSON 提交 `username` 和 `password`，密码长度为 8 至 128 个字符 |
+| `POST /api/auth/login` | 表单提交 `username` 和 `password`，返回访问令牌 |
+| `GET /api/dashboard` | 查看当前账号的收支、趋势、消费日历、分类、对比和排行 |
 | `POST /api/bills/import` | 通过表单字段 `file` 上传 CSV，自动去重并返回本批处理结果 |
 | `GET /api/transactions` | 返回全部去重后的账单，按交易时间倒序排列 |
-| `GET /api/bills` | 分页查询去重后的账单，可按起止日期和支付平台筛选，默认每页 20 条 |
+| `GET /api/bills` | 分页查询去重后的账单，可按起止日期、支付平台、分类和收支方向筛选，默认每页 20 条 |
 | `PATCH /api/bills/{bill_id}` | 修改分类、交易对方、商品描述或备注。加上 `?restore=true` 并留空请求体可恢复原值 |
 | `DELETE /api/bills/{bill_id}` | 软删除单笔账单，成功返回 204，保留原始流水 |
 | `GET /api/bills/trash` | 查看回收站，最近删除的账单排在前面 |
